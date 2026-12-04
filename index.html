@@ -153,6 +153,18 @@ nav button.on::before{background:var(--ice);box-shadow:0 0 8px 2px rgba(111,200,
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes bump{to{transform:translateY(-1px)}}
 
+.st-top{margin:6px 4px 10px}.st-top h2{margin:0 0 2px}
+small{display:block;color:var(--muted);font-size:11px;font-weight:400;line-height:1.35}
+.st-top+.list,.list+.list{margin-top:8px}
+.st-red span:last-child{color:#ff8a80}
+.st-group{color:var(--muted);margin:8px 4px 4px}
+.st-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;overflow-wrap:anywhere}
+.st-total{border-color:var(--amber)}
+.st-head{display:flex;justify-content:space-between;gap:10px}.st-head>span{min-width:0}.st-head>span+span{text-align:right;flex:none;max-width:48%}
+.st-head b{font:700 17px var(--display);letter-spacing:.02em}
+.st-line{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.st-line>span:first-child{color:var(--muted);flex:none}.st-line>span+span{text-align:right;min-width:0}
+
 [hidden]{display:none!important}
 body{padding-bottom:150px}
 nav{display:grid;grid-template-columns:1fr 1fr;gap:8px 96px;padding:12px 18px calc(12px + env(safe-area-inset-bottom,0px));background:radial-gradient(circle at 50% 50%,#2b3745,#0d1319)}
@@ -371,13 +383,78 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     return draft() + (people('Drivers', data.drivers, 'Driver') + people('Contractors', data.contractors, 'Contractor') || '<div class="message">Nobody to pay this week.</div>');
   }
 
+  // The statement is the same page the PDF is made from. It is only read as text here, laid out for a phone.
+  function lines(node) {
+    var out = [''];
+    (function walk(n) {
+      Array.prototype.forEach.call(n.childNodes, function (c) {
+        if (c.nodeType === 3) out[out.length - 1] += c.nodeValue;
+        else if (c.nodeName === 'BR') out.push('');
+        else if (c.nodeName === 'DIV') { out.push(''); walk(c); out.push(''); }
+        else walk(c);
+      });
+    })(node);
+    return out.map(function (t) { return t.trim(); }).filter(Boolean);
+  }
+  function small(list) { return list.map(function (t) { return '<small>' + esc(t) + '</small>'; }).join(''); }
+
+  function statementView(html) {
+    var page = new DOMParser().parseFromString(html, 'text/html'), out = '', head = [];
+    var all = function (node, query) { return Array.prototype.slice.call(node.querySelectorAll(query)); };
+    Array.prototype.forEach.call(page.body.children, function (el) {
+      if (el.className === 'top') {
+        var left = el.firstElementChild, title = left.querySelector('h1'), name = title.textContent;
+        left.removeChild(title);
+        var pill = el.querySelector('.pill'), carrier = el.querySelector('.carrier');
+        out += '<div class="st-top"><h2>' + esc(name) + '</h2>' + small([(pill ? pill.textContent + ' · ' : '') + lines(left).join(' · ')]) +
+          (carrier ? small(lines(carrier)) : '') + '</div>';
+      } else if (el.className === 'summary') {
+        Array.prototype.forEach.call(el.children, function (column) {
+          out += '<div class="list">' + all(column, '.kv').map(function (kv) {
+            return '<div class="row ' + (/\bbig\b/.test(kv.className) ? 'total' : '') + (/\bred\b/.test(kv.className) ? ' st-red' : '') + '"><span>' +
+              esc(kv.children[0].textContent) + '</span><span>' + esc(kv.children[1].textContent) + '</span></div>';
+          }).join('') + '</div>';
+        });
+      } else if (el.nodeName === 'H2') {
+        out += '<h2>' + esc(el.textContent) + '</h2>';
+      } else if (el.nodeName === 'H3') {
+        out += '<div class="st-group">' + esc(el.textContent) + '</div>';
+      } else if (el.nodeName === 'TABLE') {
+        var titles = all(el, 'thead th').map(function (th) { return lines(th).join(' '); });
+        if (titles.length) head = titles; // the "all trucks" total has no titles of its own
+        all(el, 'tbody tr').forEach(function (tr) {
+          var cells = all(tr, 'td').map(lines), last = cells.length - 1;
+          out += '<div class="st-card' + (tr.className === 'total' ? ' st-total' : '') + '"><div class="st-head"><span><b>' + esc(cells[0][0] || '') + '</b>' +
+            small(cells[0].slice(1)) + '</span><span><b>' + esc(cells[last][0] || '') + '</b>' + small([head[last] || ''].concat(cells[last].slice(1))) + '</span></div>';
+          for (var i = 1; i < last; i++) {
+            var zero = el.className === 'fuel' && /^\$?0\.00$/.test(cells[i][0]); // fuel would be mostly empty lines
+            if (cells[i].length && !zero) out += '<div class="st-line"><span>' + esc(head[i] || '') + '</span><span>' + esc(cells[i][0]) + small(cells[i].slice(1)) + '</span></div>';
+          }
+          out += '</div>';
+        });
+      }
+    });
+    return out;
+  }
+
+  function openStatement() {
+    var mine = person, shown = data;
+    mine.error = '';
+    call({action: 'statement', company: companySel.value, week: weekSel.value, type: mine.type, name: mine.item.name})
+      .then(function (d) { if (!d.html) throw new Error('The statement did not come through.'); mine.html = d.html; })
+      .catch(function (e) { mine.error = e.message; })
+      .then(function () { if (person === mine && data === shown) draw(); });
+  }
+
   function detail() {
+    var buttons = '<button class="button" id="pdf">Send statement PDF to chat</button><button class="button plain" id="back">Back</button>';
+    if (person.html) return '<button class="button plain" id="backTop">‹ Back</button>' + statementView(person.html) + buttons;
+    if (!person.error) return haulHtml('Opening the statement…') + '<button class="button plain" id="back">Back</button>';
     var x = person.item, rows = row('Loads', num(x.trips));
     if (person.type === 'Driver') rows += row('Total miles', num(x.miles)) + row('Earned', money(x.pay));
     else rows += row('Load gross', money(x.gross)) + row('Share', money(x.share)) + row('Driver pay', money(-x.pay));
     rows += row('Fuel', money(-x.fuel)) + row(person.type === 'Driver' ? 'Deductions' : 'Charges', money(-x.deductions)) + row('Reimbursements', money(x.reimb)) + row('Payout', money(x.payout), 'total');
-    return '<h2>' + esc(x.name) + ' · ' + esc(data.label) + '</h2><div class="list">' + rows + '</div>' +
-      '<button class="button" id="pdf">Send statement PDF to chat</button><button class="button plain" id="back">Back</button>';
+    return '<div class="error">' + esc(person.error) + '</div><h2>' + esc(x.name) + ' · ' + esc(data.label) + '</h2><div class="list">' + rows + '</div>' + buttons;
   }
 
   function pl() {
@@ -555,6 +632,8 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     };
     if (refresh) refresh.onclick = function () { cache = {}; loadWeek(true); };
     if (back) back.onclick = function () { through(-1, function () { person = null; draw(); }); };
+    var backTop = document.getElementById('backTop');
+    if (backTop) backTop.onclick = function () { through(-1, function () { person = null; draw(); }); };
     if (pdf) pdf.onclick = function () {
       pdf.disabled = true;
       pdf.textContent = 'Making the PDF…';
@@ -567,7 +646,7 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
       b.onclick = function () {
         var type = b.getAttribute('data-type');
         var picked = {type: type, item: (type === 'Driver' ? data.drivers : data.contractors)[Number(b.getAttribute('data-i'))]};
-        through(1, function () { person = picked; draw(); });
+        through(1, function () { person = picked; draw(); openStatement(); });
       };
     });
   }
