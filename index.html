@@ -137,6 +137,22 @@ nav button.on::before{background:var(--ice);box-shadow:0 0 8px 2px rgba(111,200,
 @keyframes title{0%,55%{opacity:0;transform:translateY(14px)}72%,100%{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.intro{display:none}}
 
+.haul{padding:56px 4px 30px;text-align:center}
+.haul-lane{position:relative;height:78px;border-bottom:3px solid var(--steel)}
+.haul-lane:after{content:'';position:absolute;left:0;right:0;bottom:-12px;border-bottom:3px dashed var(--amber);opacity:.7}
+.gate{position:absolute;bottom:0;width:3px;height:70px;background:var(--chrome)}
+.gate.from{left:2px;background:var(--green)}.gate.to{right:2px}
+.gate.to:after{content:'';position:absolute;right:3px;top:0;width:24px;height:18px;background:conic-gradient(#fff 25%,#111 0 50%,#fff 0 75%,#111 0) 0 0/12px 12px}
+.boxtruck{position:absolute;bottom:0;left:4px;width:92px;height:52px;animation:haul 3.2s cubic-bezier(.45,.05,.35,1) infinite}
+.boxtruck svg{display:block;width:100%;height:100%;overflow:visible}
+.boxtruck .body{animation:bump .32s ease-in-out infinite alternate}
+.boxtruck .wheel{animation:spin .55s linear infinite;transform-box:fill-box;transform-origin:center}
+.ends{display:flex;justify-content:space-between;margin-top:20px;font:700 13px var(--display);letter-spacing:.14em;color:var(--muted)}
+.haul p{color:var(--muted);margin:14px 0 0}
+@keyframes haul{0%{left:6px;opacity:0}8%{opacity:1}88%{left:calc(100% - 98px);opacity:1}100%{left:calc(100% - 98px);opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes bump{to{transform:translateY(-1px)}}
+
 [hidden]{display:none!important}
 body{padding-bottom:150px}
 nav{display:grid;grid-template-columns:1fr 1fr;gap:8px 96px;padding:12px 18px calc(12px + env(safe-area-inset-bottom,0px));background:radial-gradient(circle at 50% 50%,#2b3745,#0d1319)}
@@ -187,6 +203,7 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
   }
 
   var showStatus = function () {
+    if (!status.retry && status.text.indexOf('…') >= 0) { main.innerHTML = haulHtml(status.text.indexOf('Reading') === 0 ? 'Loading your week…' : 'Loading…'); return; }
     main.innerHTML = '<div class="message">' + esc(status.text) + (status.retry ? '<button class="button" id="retry">Try again</button>' : '') + '</div>';
     if (status.retry) document.getElementById('retry').onclick = status.retry;
   };
@@ -284,6 +301,22 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
   function card(label, value, cls) {
     return '<div class="card ' + (cls || '') + '"><div class="label">' + label + '</div><div class="value ' + (cls && /good|bad/.test(cls) ? cls : '') + '">' + value + '</div></div>';
   }
+  // A client who never wrote to the bot is asked once by Telegram to let it send messages.
+  function allowMessages() {
+    var user = (tg.initDataUnsafe || {}).user || {};
+    if (!client || user.allows_write_to_pm || !tg.requestWriteAccess || !tg.isVersionAtLeast('6.9')) return Promise.resolve();
+    return new Promise(function (done, fail) {
+      tg.requestWriteAccess(function (ok) {
+        if (ok) done(); else fail(new Error('Allow messages from the bot to get the PDF.'));
+      });
+    });
+  }
+
+  function haulHtml(text) {
+    return '<div class="haul" role="status"><div class="haul-lane"><span class="gate from"></span><span class="gate to"></span>' +
+      '<div class="boxtruck"><svg viewBox="0 0 92 52" aria-hidden="true"><g class="body"><rect x="1" y="3" width="57" height="34" rx="3" fill="#dbe2e9"/><rect x="1" y="27" width="57" height="4" fill="#ffb21a"/><path d="M61 13h15q4 0 6 4l6 10q2 2 2 5v7H61z" fill="#6fc8ff"/><path d="M66 17h9q2 0 3 2l5 8H66z" fill="#0f1c29"/><rect x="86" y="32" width="4" height="4" rx="1" fill="#fff3c4"/><rect x="1" y="36" width="89" height="4" fill="#273241"/></g><g class="wheel"><circle cx="13" cy="43" r="8" fill="#0b0f14" stroke="#dbe2e9" stroke-width="2"/><path d="M13 37v12M7 43h12" stroke="#93a3b4" stroke-width="1.5"/></g><g class="wheel"><circle cx="31" cy="43" r="8" fill="#0b0f14" stroke="#dbe2e9" stroke-width="2"/><path d="M31 37v12M25 43h12" stroke="#93a3b4" stroke-width="1.5"/></g><g class="wheel"><circle cx="76" cy="43" r="8" fill="#0b0f14" stroke="#dbe2e9" stroke-width="2"/><path d="M76 37v12M70 43h12" stroke="#93a3b4" stroke-width="1.5"/></g></svg></div></div><div class="ends"><span>START</span><span>FINISH</span></div><p>' + text + '</p></div>';
+  }
+
   function releaseHtml() {
     if (client || data.released === undefined) return '';
     if (data.released) {
@@ -344,7 +377,7 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     else rows += row('Load gross', money(x.gross)) + row('Share', money(x.share)) + row('Driver pay', money(-x.pay));
     rows += row('Fuel', money(-x.fuel)) + row(person.type === 'Driver' ? 'Deductions' : 'Charges', money(-x.deductions)) + row('Reimbursements', money(x.reimb)) + row('Payout', money(x.payout), 'total');
     return '<h2>' + esc(x.name) + ' · ' + esc(data.label) + '</h2><div class="list">' + rows + '</div>' +
-      (client ? '' : '<button class="button" id="pdf">Send statement PDF to chat</button>') + '<button class="button plain" id="back">Back</button>';
+      '<button class="button" id="pdf">Send statement PDF to chat</button><button class="button plain" id="back">Back</button>';
   }
 
   function pl() {
@@ -525,7 +558,8 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     if (pdf) pdf.onclick = function () {
       pdf.disabled = true;
       pdf.textContent = 'Making the PDF…';
-      call({action: 'pdf', company: companySel.value, week: weekSel.value, type: person.type, name: person.item.name})
+      var ask = {action: 'pdf', company: companySel.value, week: weekSel.value, type: person.type, name: person.item.name};
+      allowMessages().then(function () { return call(ask); })
         .then(function () { pdf.textContent = 'Sent. Check your bot chat.'; })
         .catch(function (e) { pdf.disabled = false; pdf.textContent = e.message; });
     };
