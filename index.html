@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://telegram.org 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<title>Accounting</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#0f1a24);--card:var(--tg-theme-secondary-bg-color,#1a2836);--text:var(--tg-theme-text-color,#eef3f7);--muted:var(--tg-theme-hint-color,#8fa3b5);--accent:var(--tg-theme-button-color,#3390ec);--on:var(--tg-theme-button-text-color,#fff);--good:#2eaf7d;--bad:#e5645a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:0 12px 76px}
+header{position:sticky;top:0;background:var(--bg);padding:10px 0;display:flex;gap:8px;z-index:2}
+select{flex:1;min-width:0;background:var(--card);color:var(--text);border:0;border-radius:10px;padding:10px 6px;font:inherit;font-size:14px}
+#week{flex:0 0 52%}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.card{background:var(--card);border-radius:12px;padding:12px}
+.card.wide{grid-column:1/-1}
+.label{color:var(--muted);font-size:12px}
+.value{font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
+.good{color:var(--good)}.bad{color:var(--bad)}
+h2{font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:18px 4px 8px}
+.list{background:var(--card);border-radius:12px;overflow:hidden}
+.row{display:flex;justify-content:space-between;gap:12px;padding:11px 12px;border-bottom:1px solid rgba(128,128,128,.18);width:100%;background:none;border-left:0;border-right:0;border-top:0;color:inherit;font:inherit;text-align:left}
+.row:last-child{border-bottom:0}
+.row span:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.row.total{font-weight:700}
+.sub{display:block;color:var(--muted);font-size:12px}
+.bar{height:6px;border-radius:3px;background:var(--accent);margin-top:5px}
+.draft{background:#4a3016;color:#ffd9a8;border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:13px}
+.button{display:block;width:100%;background:var(--accent);color:var(--on);border:0;border-radius:12px;padding:13px;font:inherit;font-weight:600;margin-top:12px}
+.button.plain{background:var(--card);color:var(--text)}
+.button:disabled{opacity:.6}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;color:var(--muted);padding:14px 0;font:inherit}
+nav button.on{color:var(--accent);font-weight:700}
+.message{text-align:center;color:var(--muted);padding:60px 20px}
+</style>
+</head>
+<body>
+<header><select id="company" aria-label="Company" disabled></select><select id="week" aria-label="Week" disabled></select></header>
+<main id="main"><div class="message">Loading…</div></main>
+<nav id="nav"><button data-tab="home" class="on">Home</button><button data-tab="drivers">Drivers</button><button data-tab="pl">P&amp;L</button></nav>
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var api = new URLSearchParams(location.search).get('api') || '';
+  var main = document.getElementById('main'), companySel = document.getElementById('company'), weekSel = document.getElementById('week');
+  var tab = 'home', data = null, person = null, cache = {}, turn = 0;
+
+  var esc = function (v) { return String(v === undefined || v === null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  var money = function (v) { v = Number(v) || 0; return (v < -0.0049 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); };
+  var num = function (v) { return Math.round(Number(v) || 0).toLocaleString('en-US'); };
+  var message = function (text, retry) {
+    main.innerHTML = '<div class="message">' + esc(text) + (retry ? '<button class="button" id="retry">Try again</button>' : '') + '</div>';
+    if (retry) document.getElementById('retry').onclick = retry;
+  };
+
+  // text/plain keeps this a "simple" request, which Google's web apps can answer from another site.
+  function call(body) {
+    body.auth = tg.initData;
+    return fetch(api, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify(body)})
+      .then(function (r) { return r.json(); }, function () { throw new Error('No connection to your sheets.'); })
+      .then(function (r) {
+        if (r.ok) return r.data;
+        throw new Error(r.error === 'denied' ? 'Access denied. Close the app and open it again from your linked bot chat.' : r.error === 'failed' ? 'Something went wrong.' : r.error);
+      });
+  }
+
+  function start() {
+    message('Loading…');
+    call({action: 'start'}).then(function (d) {
+      companySel.innerHTML = d.companies.map(function (c) { return '<option value="' + esc(c.key) + '">' + esc(c.name) + '</option>'; }).join('');
+      companySel.disabled = false;
+      loadWeeks();
+    }).catch(function (e) { message(e.message, start); });
+  }
+
+  function loadWeeks() {
+    var mine = ++turn, company = companySel.value;
+    weekSel.innerHTML = '';
+    weekSel.disabled = true;
+    person = null;
+    message('Loading…');
+    call({action: 'weeks', company: company}).then(function (d) {
+      if (mine !== turn) return;
+      if (!d.weeks.length) return message('No weeks with loads yet.');
+      weekSel.innerHTML = d.weeks.map(function (w) { return '<option value="' + esc(w.id) + '">' + esc(w.label) + (w.running ? ' (now)' : '') + '</option>'; }).join('');
+      var done = d.weeks.filter(function (w) { return !w.running; })[0]; // open on the last finished week
+      if (done) weekSel.value = done.id;
+      weekSel.disabled = false;
+      loadWeek();
+    }).catch(function (e) { if (mine === turn) message(e.message, loadWeeks); });
+  }
+
+  function loadWeek(fresh) {
+    var mine = ++turn, key = companySel.value + '|' + weekSel.value;
+    person = null;
+    data = null;
+    if (cache[key] && !fresh) { data = cache[key]; return draw(); }
+    message('Reading your sheet… this takes a few seconds.');
+    call({action: 'week', company: companySel.value, week: weekSel.value}).then(function (d) {
+      if (mine !== turn) return;
+      data = cache[key] = d;
+      draw();
+    }).catch(function (e) { if (mine === turn) message(e.message, function () { loadWeek(true); }); });
+  }
+
+  function row(label, value, cls, sub) {
+    return '<div class="row ' + (cls || '') + '"><span>' + esc(label) + (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + '</span><span>' + value + '</span></div>';
+  }
+  function card(label, value, cls) {
+    return '<div class="card ' + (cls || '') + '"><div class="label">' + label + '</div><div class="value ' + (cls && /good|bad/.test(cls) ? cls : '') + '">' + value + '</div></div>';
+  }
+  function draft() {
+    return data.problems.length ? '<div class="draft"><b>DRAFT, not final.</b><br>' + data.problems.map(esc).join('<br>') + '</div>' : '';
+  }
+
+  function home() {
+    var p = data.profit, top = Math.max.apply(null, data.history.map(function (h) { return h.revenue; }).concat([1]));
+    var html = draft() + '<div class="cards">' + card('Net profit', money(p.net), 'wide ' + (p.net < 0 ? 'bad' : 'good')) +
+      card('Revenue', money(p.revenue)) + card('Total payout', money(data.payout)) + card('Loads', num(p.loads)) + card('Total miles', num(p.miles)) + '</div>';
+    if (data.history.length > 1) {
+      html += '<h2>Last weeks</h2><div class="list">' + data.history.map(function (h) {
+        return '<div class="row"><span style="flex:1">' + esc(h.label) + '<div class="bar" style="width:' + Math.max(2, Math.round(Math.max(h.revenue, 0) / top * 100)) + '%"></div></span><span>' +
+          money(h.revenue) + '<span class="sub">profit ' + money(h.net) + '</span></span></div>';
+      }).join('') + '</div>';
+    }
+    return html + '<button class="button plain" id="refresh">Refresh</button>';
+  }
+
+  function people(title, list, type) {
+    if (!list.length) return '';
+    return '<h2>' + title + '</h2><div class="list">' + list.map(function (x, i) {
+      return '<button class="row" data-type="' + type + '" data-i="' + i + '"><span>' + esc(x.name) + '<span class="sub">' + num(x.trips) + (x.trips === 1 ? ' load' : ' loads') + '</span></span><span>' + money(x.payout) + ' ›</span></button>';
+    }).join('') + '</div>';
+  }
+
+  function drivers() {
+    if (person) return detail();
+    return draft() + (people('Drivers', data.drivers, 'Driver') + people('Contractors', data.contractors, 'Contractor') || '<div class="message">Nobody to pay this week.</div>');
+  }
+
+  function detail() {
+    var x = person.item, rows = row('Loads', num(x.trips));
+    if (person.type === 'Driver') rows += row('Total miles', num(x.miles)) + row('Earned', money(x.pay));
+    else rows += row('Load gross', money(x.gross)) + row('Share', money(x.share)) + row('Driver pay', money(-x.pay));
+    rows += row('Fuel', money(-x.fuel)) + row(person.type === 'Driver' ? 'Deductions' : 'Charges', money(-x.deductions)) + row('Reimbursements', money(x.reimb)) + row('Payout', money(x.payout), 'total');
+    return '<h2>' + esc(x.name) + ' · ' + esc(data.label) + '</h2><div class="list">' + rows + '</div>' +
+      '<button class="button" id="pdf">Send statement PDF to chat</button><button class="button plain" id="back">Back</button>';
+  }
+
+  function pl() {
+    var p = data.profit;
+    var html = draft() + '<h2>Income</h2><div class="list">' + row('Trip revenue', money(p.revenue)) + row('Weekly charges collected', money(p.charges)) + row('Total income', money(p.income), 'total') + '</div>';
+    html += '<h2>Costs</h2><div class="list">' + row('Driver pay', money(p.driverPay)) + row('Contractor share', money(p.contractors)) + row('Fuel paid by company', money(p.fuel)) +
+      row('Reimbursements and credits', money(p.reimb)) + row('Insurance', money(p.insurance), '', p.insurance && !p.insuranceTyped ? 'same as collected' : '') +
+      p.expenses.map(function (e) { return row(e[0], money(e[1])); }).join('') + row('Total costs', money(p.costs), 'total') + '</div>';
+    html += '<h2>Result</h2><div class="list">' + row('Net profit', '<b class="' + (p.net < 0 ? 'bad' : 'good') + '">' + money(p.net) + '</b>', 'total') + '</div>';
+    if (p.salaries || p.deposits) html += '<h2>Not profit</h2><div class="list">' + row('Driver salaries paid on to drivers', money(p.salaries)) + row('Deposits held', money(p.deposits)) + '</div>';
+    return html;
+  }
+
+  function draw() {
+    if (!data) return;
+    main.innerHTML = tab === 'home' ? home() : tab === 'drivers' ? drivers() : pl();
+    var refresh = document.getElementById('refresh'), back = document.getElementById('back'), pdf = document.getElementById('pdf');
+    if (refresh) refresh.onclick = function () { cache = {}; loadWeek(true); };
+    if (back) back.onclick = function () { person = null; draw(); };
+    if (pdf) pdf.onclick = function () {
+      pdf.disabled = true;
+      pdf.textContent = 'Making the PDF…';
+      call({action: 'pdf', company: companySel.value, week: weekSel.value, type: person.type, name: person.item.name})
+        .then(function () { pdf.textContent = 'Sent. Check your bot chat.'; })
+        .catch(function (e) { pdf.disabled = false; pdf.textContent = e.message; });
+    };
+    Array.prototype.forEach.call(main.querySelectorAll('button[data-type]'), function (b) {
+      b.onclick = function () {
+        var type = b.getAttribute('data-type');
+        person = {type: type, item: (type === 'Driver' ? data.drivers : data.contractors)[Number(b.getAttribute('data-i'))]};
+        draw();
+        window.scrollTo(0, 0);
+      };
+    });
+  }
+
+  companySel.onchange = loadWeeks;
+  weekSel.onchange = function () { loadWeek(); };
+  Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) {
+    b.onclick = function () {
+      tab = b.getAttribute('data-tab');
+      person = null;
+      Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (x) { x.className = x === b ? 'on' : ''; });
+      draw();
+    };
+  });
+
+  if (!tg || !tg.initData) return message('Open this app from your Telegram bot.');
+  // The sign-in is only ever sent to a Google Apps Script web app.
+  if (!/^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(api)) return message('The app is not set up yet. Run Telegram > Set up Mini App in your sheet.');
+  tg.ready();
+  tg.expand();
+  start();
+})();
+</script>
+</body>
+</html>
