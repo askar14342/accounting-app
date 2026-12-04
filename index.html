@@ -165,6 +165,10 @@ small{display:block;color:var(--muted);font-size:11px;font-weight:400;line-heigh
 .st-line{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
 .st-line>span:first-child{color:var(--muted);flex:none}.st-line>span+span{text-align:right;min-width:0}
 
+.chips{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:2px 0 12px}
+.chip{min-width:0;background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:9px 2px;font:700 14px var(--display);letter-spacing:.04em;text-transform:uppercase}
+.chip.on{background:var(--amber);border-color:var(--amber);color:#231800}
+
 [hidden]{display:none!important}
 body{padding-bottom:150px}
 nav{display:grid;grid-template-columns:1fr 1fr;gap:8px 96px;padding:12px 18px calc(12px + env(safe-area-inset-bottom,0px));background:radial-gradient(circle at 50% 50%,#2b3745,#0d1319)}
@@ -186,7 +190,7 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
   var tg = window.Telegram && window.Telegram.WebApp;
   var api = new URLSearchParams(location.search).get('api') || '';
   var main = document.getElementById('main'), companySel = document.getElementById('company'), weekSel = document.getElementById('week');
-  var tab = 'home', data = null, person = null, cache = {}, turn = 0;
+  var tab = 'home', data = null, person = null, cache = {}, turn = 0, plView = 'overview';
   var status = {text: 'Loading…'}, form = null, busy = false, client = false;
 
   var esc = function (v) { return String(v === undefined || v === null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
@@ -457,7 +461,7 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     return '<div class="error">' + esc(person.error) + '</div><h2>' + esc(x.name) + ' · ' + esc(data.label) + '</h2><div class="list">' + rows + '</div>' + buttons;
   }
 
-  function pl() {
+  function overview() {
     var p = data.profit;
     var html = draft() + '<div class="bill"><div class="billhead"><span>Profit &amp; loss</span><span>' + esc(data.label) + '</span></div><h2>Income</h2><div class="list">' + row('Trip revenue', money(p.revenue)) + row('Weekly charges collected', money(p.charges)) + row('Total income', money(p.income), 'total') + '</div>';
     html += '<h2>Costs</h2><div class="list">' + row('Driver pay', money(p.driverPay)) + row('Contractor share', money(p.contractors)) + row('Fuel paid by company', money(p.fuel)) +
@@ -466,6 +470,140 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     html += '<h2>Result</h2><div class="list">' + row('Net profit', '<b class="' + (p.net < 0 ? 'bad' : 'good') + '">' + money(p.net) + '</b>', 'total') + '</div>';
     if (p.salaries || p.deposits) html += '<h2>Not profit</h2><div class="list">' + row('Driver salaries paid on to drivers', money(p.salaries)) + row('Deposits held', money(p.deposits)) + '</div>';
     return html + '</div>';
+  }
+
+  // ---------- P&L sections ----------
+
+  var PL_VIEWS = [['overview', 'Overview'], ['profit', 'Profitability'], ['trucks', 'Trucks'], ['drivers', 'Drivers'], ['ship', 'Shipments'],
+    ['due', 'Receivables'], ['pay', 'Payables'], ['fuel', 'Fuel'], ['reserve', 'Reserve']];
+
+  function per(value, miles) { return miles ? money(value / miles) : '–'; }
+  function part(value, whole) { return whole ? Math.round(value / whole * 100) + '%' : '–'; }
+  function box(rows) { return '<div class="list">' + rows + '</div>'; }
+  function none(text) { return '<div class="message">' + text + '</div>'; }
+  function card2(title, under, amount, label, lines) {
+    return '<div class="st-card"><div class="st-head"><span><b>' + esc(title) + '</b><small>' + esc(under) + '</small></span><span><b>' + amount +
+      '</b><small>' + label + '</small></span></div>' + lines.map(function (l) { return '<div class="st-line"><span>' + l[0] + '</span><span>' + l[1] + '</span></div>'; }).join('') + '</div>';
+  }
+  function plural(n, word) { return num(n) + ' ' + word + (n === 1 ? '' : 's'); }
+
+  function profitability() {
+    var p = data.profit;
+    var costs = [['Driver pay', p.driverPay], ['Contractor share', p.contractors], ['Fuel paid by company', p.fuel],
+      ['Reimbursements and credits', p.reimb], ['Insurance', p.insurance]].concat(p.expenses).filter(function (c) { return c[1]; });
+    costs.sort(function (a, b) { return b[1] - a[1]; });
+    var html = box(row('Profit margin', part(p.net, p.income), 'total') + row('Income per mile', per(p.income, p.miles)) +
+      row('Cost per mile', per(p.costs, p.miles)) + row('Profit per mile', per(p.net, p.miles)));
+    html += '<h2>Where the money goes</h2>' + (costs.length ? box(costs.map(function (c) {
+      return row(c[0], money(c[1]), '', part(c[1], p.costs) + ' of costs');
+    }).join('')) : none('No costs this week.'));
+    if (data.history.length > 1) {
+      html += '<h2>Week by week</h2>' + box(data.history.map(function (h) {
+        return row(h.label, money(h.net), '', 'margin ' + part(h.net, h.costs + h.net));
+      }).join(''));
+    }
+    return html;
+  }
+
+  function payables() {
+    var p = data.profit;
+    var who = function (title, list) {
+      if (!list.length) return '';
+      var total = list.reduce(function (t, x) { return t + x.payout; }, 0);
+      return '<h2>' + title + '</h2>' + box(list.map(function (x) { return row(x.name, money(x.payout), '', x.payout < 0 ? 'owes the company' : ''); }).join('') +
+        row('Total', money(total), 'total'));
+    };
+    var other = p.fuel + p.insurance + p.expenses.reduce(function (t, e) { return t + e[1]; }, 0);
+    return box(row('To pay drivers and contractors', money(data.payout), 'total') + row('Company fuel, insurance and other costs', money(other))) +
+      who('Drivers', data.drivers) + who('Contractors', data.contractors);
+  }
+
+  function performance(list, truck) {
+    if (!list.length) return none('Nothing this week.');
+    return list.map(function (x) {
+      var lines = [['Miles', num(x.miles) + ' <small>deadhead ' + part(x.dead, x.miles) + '</small>'], ['Gross per mile', per(x.gross, x.miles)], ['Pay', money(x.pay)]];
+      if (truck) lines.push(['Company fuel', money(x.fuel)]);
+      return card2(truck && x.name !== 'No truck' ? 'Truck ' + x.name : x.name, plural(x.loads, 'load'), money(x.gross), 'gross', lines.concat(
+        [[truck ? 'Left after pay and fuel' : 'Left after pay', money(x.gross - x.pay - (truck ? x.fuel : 0))]]));
+    }).join('');
+  }
+
+  function shipments(x) {
+    var s = x.ship;
+    var html = box(row('Loads', num(s.loads), 'total') + row('Total miles', num(s.miles)) + row('Deadhead miles', num(s.dead), '', part(s.dead, s.miles) + ' of all miles') +
+      row('Average miles per load', s.loads ? num(s.miles / s.loads) : '–') + row('Average gross per load', s.loads ? money(s.gross / s.loads) : '–') +
+      row('Gross per mile', per(s.gross, s.miles)));
+    if (x.lanes.length) {
+      html += '<h2>Top lanes</h2>' + box(x.lanes.map(function (l) {
+        return row(l.name, money(l.gross), '', plural(l.loads, 'load') + ' · ' + per(l.gross, l.miles) + ' per mile');
+      }).join(''));
+    }
+    return html;
+  }
+
+  function receivables(x) {
+    var d = x.due;
+    var loads = function (title, list, value, label) {
+      if (!list.length) return '';
+      return '<h2>' + title + ' (' + list.length + ')</h2>' + box(list.map(function (l) {
+        return row(l.id, money(value(l)), '', (l.driver ? l.driver + ' · ' : '') + label(l));
+      }).join(''));
+    };
+    var html = box(row('Expected', money(d.expected)) + row('Paid by invoice', money(d.paid), 'total') + row('Difference', money(d.paid - d.expected)));
+    if (d.older && d.older.count) html += '<h2>Earlier weeks</h2>' + box(row('Still not paid', money(d.older.amount), '', plural(d.older.count, 'load')));
+    html += loads('Not paid yet', d.unpaid, function (l) { return l.expected; }, function () { return 'expected'; });
+    html += loads('Paid less than expected', d.short, function (l) { return l.expected - l.paid; },
+      function (l) { return 'missing · paid ' + money(l.paid) + ' of ' + money(l.expected); });
+    html += loads('Disputed', d.disputed, function (l) { return l.expected; }, function (l) { return 'paid ' + money(l.paid); });
+    return html + (d.unpaid.length || d.short.length || d.disputed.length ? '' : none('Nothing missing this week.'));
+  }
+
+  function fuelView(x) {
+    var f = x.fuel;
+    if (!f.charged) return none('No fuel this week.');
+    var gallons = function (g) { return g.gallons ? num(g.gallons) + ' diesel gal' : ''; };
+    return box(row('Fuel bought', money(f.charged), 'total') + row('Paid by company', money(f.company)) + row('Charged to drivers and contractors', money(f.others)) +
+      row('Diesel gallons', num(f.gallons)) + row('Average per diesel gallon', f.gallons ? money(f.diesel / f.gallons) : '–') + row('Discounts', money(f.discount)) + row('Fees', money(f.fees))) +
+      '<h2>By truck</h2>' + box(f.trucks.map(function (g) { return row(g.name, money(g.charge), '', gallons(g)); }).join('')) +
+      '<h2>By state</h2>' + box(f.states.map(function (g) { return row(g.name, money(g.charge), '', gallons(g)); }).join(''));
+  }
+
+  function reserve(x) {
+    if (!x.reserve) return none('Not shown here.');
+    if (!x.reserve.length) return none('No deposits recorded up to this week. A weekly charge with “deposit” in its name is counted here.');
+    var total = x.reserve.reduce(function (t, r) { return t + r.balance; }, 0);
+    return box(row('Deposits held, up to this week', money(total), 'total')) + '<h2>By person</h2>' + box(x.reserve.map(function (r) {
+      return row(r.name, money(r.balance), '', r.week ? (r.week > 0 ? 'added ' : 'given back ') + money(Math.abs(r.week)) + ' this week' : '');
+    }).join(''));
+  }
+
+  function openInsights() {
+    var shown = data;
+    if (shown.insights || shown.insightsBusy) return;
+    shown.insightsBusy = true;
+    shown.insightsError = '';
+    call({action: 'insights', company: companySel.value, week: weekSel.value})
+      .then(function (d) { if (!d.trucks) throw new Error('The analysis did not come through.'); shown.insights = d; })
+      .catch(function (e) { shown.insightsError = e.message; })
+      .then(function () { shown.insightsBusy = false; if (data === shown && tab === 'pl') draw(); });
+  }
+
+  function pl() {
+    var chips = '<div class="chips">' + PL_VIEWS.filter(function (v) { return !client || v[0] !== 'reserve'; }).map(function (v) {
+      return '<button class="chip' + (v[0] === plView ? ' on' : '') + '" data-view="' + v[0] + '">' + v[1] + '</button>';
+    }).join('') + '</div>';
+    if (plView === 'overview') return chips + overview();
+    var html = chips + draft(), x = data.insights;
+    if (plView === 'profit') return html + profitability();
+    if (plView === 'pay') return html + payables();
+    if (data.insightsError) return html + '<div class="error">' + esc(data.insightsError) + '</div><button class="button" id="again">Try again</button>';
+    if (!x) return html + haulHtml('Counting the numbers…');
+    if (plView === 'trucks') return html + performance(x.trucks, true);
+    if (plView === 'drivers') return html + performance(x.drivers, false);
+    if (plView === 'ship') return html + shipments(x);
+    if (plView === 'due') return html + receivables(x);
+    if (plView === 'fuel') return html + fuelView(x);
+    return html + reserve(x);
   }
 
   // ---------- Add: file, advance, company cost ----------
@@ -615,6 +753,14 @@ nav button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width
     if (tab === 'add') return drawAdd();
     if (!data) return showStatus();
     main.innerHTML = tab === 'home' ? home() : tab === 'drivers' ? drivers() : pl();
+    if (tab === 'pl') {
+      Array.prototype.forEach.call(main.querySelectorAll('[data-view]'), function (b) {
+        b.onclick = function () { plView = b.getAttribute('data-view'); data.insightsError = ''; draw(); };
+      });
+      var again = document.getElementById('again');
+      if (again) again.onclick = function () { data.insightsError = ''; draw(); };
+      if (['overview', 'profit', 'pay'].indexOf(plView) < 0 && !data.insights && !data.insightsError) openInsights();
+    }
     var refresh = document.getElementById('refresh'), back = document.getElementById('back'), pdf = document.getElementById('pdf');
     var release = document.getElementById('release');
     if (release) release.onclick = function () {
